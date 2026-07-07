@@ -1,0 +1,54 @@
+name: Deploy to EC2
+
+# Continuous deployment: every push to main that passes CI is deployed to the
+# EC2 instance over SSH. Requires these repository secrets to be configured
+# (Settings -> Secrets and variables -> Actions):
+#   EC2_HOST      - public DNS or IP of the instance
+#   EC2_USER      - SSH user (e.g. ubuntu)
+#   EC2_SSH_KEY   - private key matching the instance's key pair
+# If the secrets are not set, the deploy step is skipped so CI stays green.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ${{ secrets.EC2_USER }}
+    steps:
+      - name: Skip if deploy secrets are not configured
+        if: env.EC2_HOST == ''
+        run: echo "EC2 secrets not configured - skipping deploy."
+
+      - name: Set up SSH key
+        if: env.EC2_HOST != ''
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+
+      - name: Deploy over SSH
+        if: env.EC2_HOST != ''
+        run: |
+          ssh -i ~/.ssh/id_rsa -o StrictHostKeyChecking=accept-new "$EC2_USER@$EC2_HOST" << 'DEPLOY'
+            set -e
+            cd /opt/uconnect
+            git pull --ff-only
+            docker compose up -d --build
+            docker image prune -f
+          DEPLOY
+
+      - name: Health check
+        if: env.EC2_HOST != ''
+        run: |
+          sleep 10
+          curl --fail --retry 5 --retry-delay 5 "http://$EC2_HOST/health"
